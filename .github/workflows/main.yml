@@ -1,0 +1,124 @@
+name: RDP-DEV
+
+on:
+  workflow_dispatch:
+
+jobs:
+  rdp-dev:
+    runs-on: windows-latest
+    timeout-minutes: 3600
+
+    steps:
+      - name: Enable RDP
+        shell: powershell
+        run: |
+          Set-ItemProperty -Path "HKLM:\System\CurrentControlSet\Control\Terminal Server" `
+            -Name "fDenyTSConnections" -Value 0 -Force
+
+          netsh advfirewall firewall add rule name="RDP" dir=in action=allow protocol=TCP localport=3389
+
+          Restart-Service TermService -Force
+
+      - name: Create RDP Admin User
+        shell: powershell
+        run: |
+          $username = "RDP"
+          $password = "Xy@12345"
+
+          $secure = ConvertTo-SecureString $password -AsPlainText -Force
+
+          if (Get-LocalUser -Name $username -ErrorAction SilentlyContinue) {
+            Remove-LocalUser -Name $username
+          }
+
+          New-LocalUser -Name $username -Password $secure -AccountNeverExpires
+          Add-LocalGroupMember -Group "Administrators" -Member $username
+          Add-LocalGroupMember -Group "Remote Desktop Users" -Member $username
+
+          Write-Host "=============================="
+          Write-Host "USERNAME : $username"
+          Write-Host "PASSWORD : $password"
+          Write-Host "=============================="
+
+      - name: Install Git
+        shell: powershell
+        run: |
+          winget install --id Git.Git -e --accept-source-agreements --accept-package-agreements
+
+      - name: Install VS Code
+        shell: powershell
+        run: |
+          winget install --id Microsoft.VisualStudioCode -e --accept-source-agreements --accept-package-agreements
+
+      - name: Install Python 3.10 (System + PATH)
+        shell: powershell
+        run: |
+          $pyUrl = "https://www.python.org/ftp/python/3.10.11/python-3.10.11-amd64.exe"
+          $installer = "$env:TEMP\python310.exe"
+
+          Invoke-WebRequest -Uri $pyUrl -OutFile $installer
+
+          Start-Process -FilePath $installer -ArgumentList @(
+            "/quiet",
+            "InstallAllUsers=1",
+            "PrependPath=1",
+            "Include_pip=1",
+            "Include_test=0"
+          ) -Wait
+
+          Remove-Item $installer -Force
+
+          # Refresh PATH in current session
+          $env:Path = [System.Environment]::GetEnvironmentVariable("Path","Machine") + ";" + `
+                      [System.Environment]::GetEnvironmentVariable("Path","User")
+
+          python --version
+          pip --version
+
+      - name: Install VS Code Python Extension
+        shell: powershell
+        run: |
+          $codeCmd = "$env:ProgramFiles\Microsoft VS Code\bin\code.cmd"
+
+          # Wait a bit to ensure VS Code is registered
+          Start-Sleep -Seconds 3
+
+          & $codeCmd --install-extension ms-python.python --force
+          & $codeCmd --install-extension ms-python.vscode-pylance --force
+
+      - name: Install Tailscale
+        shell: powershell
+        run: |
+          Invoke-WebRequest `
+            https://pkgs.tailscale.com/stable/tailscale-setup-1.82.0-amd64.msi `
+            -OutFile tailscale.msi
+
+          Start-Process msiexec.exe `
+            -ArgumentList "/i tailscale.msi /quiet /norestart" `
+            -Wait
+
+      - name: Connect Tailscale
+        shell: powershell
+        run: |
+          & "$env:ProgramFiles\Tailscale\tailscale.exe" up `
+            --authkey=${{ secrets.TAILSCALE_AUTH_KEY }} `
+            --hostname=gh-rdp-dev
+
+          $ip = & "$env:ProgramFiles\Tailscale\tailscale.exe" ip -4
+          echo "TS_IP=$ip" >> $env:GITHUB_ENV
+
+      - name: Show RDP Info & Keep Alive
+        shell: powershell
+        run: |
+          Write-Host "====================================="
+          Write-Host "RDP ADDRESS : $env:TS_IP"
+          Write-Host "USERNAME    : RDP"
+          Write-Host "PASSWORD    : Xy@12345"
+          Write-Host "PYTHON      : 3.10.11 (System PATH)"
+          Write-Host "VSCODE      : Installed + Python Extension"
+          Write-Host "====================================="
+
+          while ($true) {
+            Write-Host "[$(Get-Date)] RDP ACTIVE..."
+            Start-Sleep 300
+          }
